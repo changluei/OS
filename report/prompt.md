@@ -1,185 +1,176 @@
-# Lab 4 提示词记录
-
-## 2412439—崔迪
-
-### 一、建立、替换和撤销单页映射
-
-````text
-[PROMPT]
-完成 Lab 4 的 page_insert() 和 page_remove()。先说明两处操作的规格和计划修改位置，获得确认后只在 code/kern/mm/pmm.c 的 LAB4 function1 填空中实现，保留实验标记并署名 2412439。以现有框架和课程检查为依据。
-
-[RELY]
-pmm.h 已声明这两个函数以及 get_pte() 和 tlb_invalidate()，并提供 pte_create()、page2ppn()、pte2page()、page_ref_inc()、page_ref_dec() 及 free_page()。get_pte(pgdir, la, 1) 可按需创建中间页表，失败返回 NULL；传入 0 只查看已存在的路径。PTE_V 表示页表项有效，PTE 的权限来自调用者的 perm；error.h 定义 E_NO_MEM。框架的 check_pgdir() 和课程 PMM 检查会检查映射、权限及物理页引用计数。
-
-[GUARANTEE]
-int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm);
-void page_remove(pde_t *pgdir, uintptr_t la);
-使用现有签名和数据结构。写入范围仅限上述两函数的 LAB4 填空。
-
-[SPECIFICATION]
-page_insert()
-前置条件：pgdir 是有效的页表根的内核虚拟地址，la 由该路径按 4 KiB 页映射，page 是可建立映射的受管理物理页。
-后置条件：成功时叶级 PTE 记录 page 的物理页号和 perm，置有效位，更新受影响的 TLB 翻译并返回 0。
-分支：新映射增加目标页一个引用。重复映射到同一页只更新 PTE，净引用计数不变。改映射到不同页时增加新页引用并移除旧映射，旧页失去最后一个引用时归还。若 get_pte() 返回 NULL，返回 -E_NO_MEM，不增加目标页引用或写入目标叶级映射；中间页表分配的副作用由框架 get_pte() 决定。
-
-page_remove()
-前置条件：pgdir、la 符合同样的页表访问约定。
-后置条件：若有有效映射，清零叶级 PTE 并使对应 TLB 翻译失效，减少物理页一个引用，引用归零时释放物理页。
-分支：页表路径不存在或叶级 PTE 无效时直接返回，不分配页表。保留中间页表供后续使用。
-````
-
-### 二、分配 PCB 与初始化 idle/init
-
-````text
-[PROMPT]
-完成 Lab 4 的 alloc_proc() 和 proc_init()。先列出要修改的位置和行为，获得确认后在 code/kern/process/proc.c 的 LAB4 function2 填空补入本人两函数，保留实验标记并署名 2412439。该填空由两位成员共享，线程创建通过已有的 kernel_thread() 接口接入。
-
-[RELY]
-proc.h 定义 proc_struct、进程状态和 kernel_thread()。kmalloc()、memset()、list_init() 用来初始化 PCB。boot_pgdir_pa 是内核根页表物理地址，bootstack 是启动时使用的内核栈。proc.c 已有 proc_list、hash_list、nr_process、current、idleproc、initproc，以及 init_main()、find_proc() 和 set_proc_name()。创建子线程时，kernel_thread() 以 current 为父线程，成功返回新 PID，并由线程创建路径负责把子线程登记进链表和哈希表。
-
-[GUARANTEE]
-static struct proc_struct *alloc_proc(void);
-void proc_init(void);
-alloc_proc() 供同一文件的 do_fork() 复用；公共头文件和其他函数保持现有接口。
-
-[SPECIFICATION]
-alloc_proc()
-前置条件：内核分配器已初始化，boot_pgdir_pa 有效。
-后置条件：成功时返回尚未登记的 PCB，主体清零，state 为 PROC_UNINIT，pid 为 -1，pgdir 为 boot_pgdir_pa，两个链表节点各自初始化。其他状态由后续创建过程填写。
-分支：内存申请失败返回 NULL。
-
-proc_init()
-前置条件：内存管理已初始化，内核正在启动栈上执行，进程管理子系统尚未启动。
-后置条件：初始化全局链表和 PID 哈希桶。idleproc 使用 PID 0、bootstack 和 PROC_RUNNABLE，设置 need_resched，并成为 current。把 idle 计入进程数，保留普通进程链表给已登记的普通线程。用 kernel_thread() 创建以 init_main 为入口的线程，按返回 PID 找到 initproc 并设定名称。CPU 交接由后续调度完成。
-分支：idle PCB 分配或内核线程创建失败时报告启动错误；按 PID 查询 init 失败时触发断言。队友入口尚未完成时先检查两个源文件的编译，完整启动与评分在合入后进行。
-````
-
-## 2412852—梁靖泽
-
-### 一、单核线程调度链路（Ptolemy）
-
-````text
-[PROMPT]
-任务：完成 Lab 4 单核内核线程的协作调度链路，让 idle 根据调度请求让出 CPU，按循环顺序选择 runnable 线程，并安全切换当前线程和 Sv39 页表。只修改 code/kern/process/proc.c 的 LAB4 function3 区域（cpu_idle、proc_run）和 code/kern/schedule/sched.c 的 LAB4 function3 区域（schedule）。
-操作要求：在你的工作区用 apply_patch 修改真实文件；保留其他成员代码和公开接口，只将本人区域标记署名为 LAB4 function3 2412852，不新增代码内注释，不修改 switch.S（另一子 agent 负责），不编写文档，不提交 Git。可以运行针对性验证，但不能为通过验证修改其他模块。
-输出要求：以工程实际定义和下列行为规格为准，直接完成代码，最后列出修改路径、关键实现和真实验证结果/未验证项。不要把步骤式伪代码当成规格。
-
-[RELY]
-读取 proc.c、proc.h、sched.c、sched.h、sync.h、riscv.h、pmm.h，以及 pmm.c 的 enable_paging()。current、idleproc 和 proc_list 是现有全局对象；idleproc 不在 proc_list 中。proc_struct 的 state（PROC_UNINIT/PROC_SLEEPING/PROC_RUNNABLE/PROC_ZOMBIE）、runs、volatile bool need_resched、list_link、context、uintptr_t pgdir 为相关字段；pgdir 是根页表物理地址，不是内核虚拟地址。list_next、list_empty、le2proc 为现有链表接口。local_intr_save/restore 保存和恢复原 SIE 状态，支持嵌套临界区。switch_to(struct context *from, struct context *to) 已在 proc.c 声明，其汇编由另一个 agent 完成。RISCV_PGSHIFT=12；pmm.c enable_paging 使用 write_csr(satp, 0x8000000000000000 | (boot_pgdir_pa >> RISCV_PGSHIFT))，需核对现有 flush_tlb() 接口。libs/riscv.h 的 lsatp(unsigned int) 是 Sv32 遗留，严禁调用。当前所有内核线程共享 boot_pgdir_pa，但仍须实现通用页表切换语义。无需实现抢占时钟策略或进程退出。
-
-[GUARANTEE]
-void cpu_idle(void);（保留 proc.h 的 noreturn 声明）
-void schedule(void);
-void proc_run(struct proc_struct *proc);
-不修改公开签名或结构布局，无需新增辅助函数；若确有需要，只允许所属文件内 static 辅助函数。
-
-[SPECIFICATION]
-## cpu_idle
-Pre-Condition：proc_init 已完成，current 为 idleproc，进程列表有效，单核内核环境。
-Post-Condition：永久执行 idle 循环；当 current->need_resched 非零时请求 schedule，无调度请求时不调用 schedule；不得返回或自行改动进程生命周期。
-Requirements：不无条件关闭中断，不增加未约定的 WFI/抢占机制。
-## schedule
-Pre-Condition：current、idleproc、proc_list 已初始化；普通进程的 list_link 属于 proc_list，idleproc 不在列表中。
-Post-Condition：在受中断保护的临界区处理一次调度，清除发起调度线程的 need_resched；从当前普通线程之后开始循环扫描，idle 发起时从表头后开始；选择第一个 PROC_RUNNABLE 线程，绕过睡眠、未初始化和僵尸线程；目标 runs 增加一次，只有目标不同于 current 时调用 proc_run。
-Case 1：列表为空或没有 runnable 普通线程，目标为 idleproc。
-Case 2：扫描绕回后当前普通线程是唯一 runnable，允许继续选择自身，更新 runs 但不切换上下文。
-Case 3：有多个 runnable 普通线程，依链表循环顺序轮转，不优先重复选当前线程，不把链表哨兵解释为 PCB。
-Requirements：选择、need_resched、runs 维护和切换请求整体处于临界区；本线程从切换恢复后恢复调用 schedule 前的中断开关状态；不重排进程列表或改变线程 state。
-## proc_run
-Pre-Condition：proc 非 NULL 且 PROC_RUNNABLE，current 有效；proc->pgdir 是合法、页对齐的 Sv39 根页表物理地址；新旧 context 均符合 switch_to 约定。
-Post-Condition：目标不同时，以原 current 为保存现场的对象，current 指向目标，satp 采用 RV64 Sv39 模式和目标根页表 PPN，TLB 失效后进入目标 context；原线程以后恢复时可正常从本调用返回，并恢复进入时的中断状态。
-Case 1：proc==current 时无上下文或页表切换，无全局状态变化。
-Case 2：目标不同，current、satp、TLB、寄存器上下文切换保持一致，切换窗口不可被中断观察到中间状态。
-Requirements：satp 使用 64 位模式位，不能截断物理地址或沿用 Sv32 lsatp；TLB 刷新发生在页表切换后和目标现场执行前；不改 runs（由 schedule 负责），不保存 trapframe 或新增栈切换入口。
-````
-
-### 二、RV64 上下文保存与恢复（Mill）
-
-````text
-[PROMPT]
-任务：实现 Lab 4 RV64 内核线程上下文切换底层能力，与 C 层 proc_run 和线程首次运行现场兼容。唯一可写文件为 code/kern/process/switch.S，补全 LAB4 function3 区域。
-操作要求：用 apply_patch 修改实际文件，标记署名 LAB4 function3 2412852；保留公开接口和其他代码，不新增代码内注释，不修改 proc.c、sched.c、proc.h、Trap 或入口汇编（调度链路由另一子 agent 完成），不编写文档，不提交 Git。允许针对性汇编/反汇编验证，不改其他模块以绕过问题。
-输出要求：使用下面真实结构和行为规格完成代码，最后列出改动文件、寄存器布局依据以及真实验证/未验证项。
-
-[RELY]
-读取 code/kern/process/proc.h、proc.c、entry.S、switch.S 和 kern/trap/trapentry.S。struct context 按以下顺序含十四个 uintptr_t 字段：ra、sp、s0、s1、s2、s3、s4、s5、s6、s7、s8、s9、s10、s11；RV64 每字段 8 字节。proc.c 已声明 void switch_to(struct context *from, struct context *to)。RV64 ABI 用 a0 传 from，a1 传 to；C 调用者负责中断临界区、current 和页表切换。copy_thread 为新线程构造 context.ra=forkret、context.sp=新线程内核栈上的 trapframe 地址，forkret 经 forkrets 恢复 trapframe。常规切换需返回旧线程 switch_to 调用后的 C 续执行点。
-
-[GUARANTEE]
-void switch_to(struct context *from, struct context *to);（用 .globl switch_to 导出同名汇编入口）
-不新增公开接口，不改变 struct context，不新增辅助函数或另一个 Trap 恢复入口。
-
-[SPECIFICATION]
-## switch_to
-Pre-Condition：RV64 S 态，from、to 指向不同的有效 context，均有足够存储并符合 uintptr_t 对齐；调用者已保护临界区并完成 current 与页表切换；目标 sp、ra 为合法恢复现场。
-Post-Condition：from 精确保留本次调用的 ra、sp、s0–s11；上述十四个寄存器从 to 恢复；控制流进入目标 ra，使用目标栈。目标 context 本身只读，其他进程/内存不受影响。
-Case 1：目标为已有线程，恢复它上次保存的现场，使其像从此前 switch_to 返回一样继续运行。
-Case 2：目标为新线程，使用 copy_thread 构造的 sp 和 ra 进入 forkret，再沿现有 forkrets/kernel_thread_entry 链路首次运行，不能额外调整 trapframe 或自行调用线程函数。
-Requirements：严格按 proc.h 布局使用 RV64 64 位访存；不能漏保存/恢复 s0 或 s11，不能截断 ra/sp；无需保存 ABI caller-saved 寄存器、gp/tp、浮点寄存器或 CSR；访存期间 a0/a1 对应的 context 指针仍有效。不得操作 satp、中断开关或 current，不建立自己的额外栈帧。
-````
+# Lab 5 提示词记录
 
 ## 2412819—李子谦
 
-### 一、构造内核线程的首次现场
+负责模块三“复制用户进程”和 Challenge 1“写时复制”。以下按实际任务分别给出提示词，代码以仓库的真实接口为准。
+
+### 一、复制用户进程
 
 ````text
 [PROMPT]
-任务：我负责 Lab4 的线程创建。请先在 code/kern/process/proc.c 中补全 kernel_thread() 和 copy_thread()，把函数和参数准备成线程第一次运行的现场。
-操作要求：请用 apply_patch 直接改真实文件，只补这两个函数和必要的 static 声明，署名 2412819，保留 LAB4 标记。队友的 alloc_proc()、proc_init() 和其他模块别改，也不要新增文件、运行构建或提交 Git。
-输出要求：按下面的真实接口和规格实现，最后说明改了哪里、现场怎样传递，还有哪些尚未验证。
+任务：我负责 Lab5 复制用户进程这一块。请补全 code/kern/process/proc.c 的 copy_mm() 和 do_fork()，让用户态 fork 真正可用。
+操作要求：用 apply_patch 直接改这两个函数及必要的 static 声明，保留 lab5 标记并署名 2412819。别改队友的装载、等待、退出和调度，也别新建文件、改文档或提交 Git。先不要构建，等我统一测试。
+输出要求：按下面规格和真实代码完成，最后说清改动、失败清理及还没验证的地方。
 
 [RELY]
-请先读 proc.c、proc.h、trap.h、process/entry.S 和 trapentry.S。struct trapframe 由 gpr、status、epc、badvaddr、cause 组成，gpr 有 s0、s1、a0、sp 等字段；proc_struct 有 kstack、tf、context，context 保存 ra、sp、s0–s11。
-KSTACKSIZE 是内核栈大小。已有 memset()、read_csr(sstatus)、SSTATUS_SPP/SPIE/SIE、do_fork()、forkret()。kernel_thread_entry 从 s0 取函数、s1 取参数；forkrets 从传入的 tf 恢复现场。pmm.h 定义 CLONE_VM=0x00000100，表示共享地址空间。
-
-[GUARANTEE]
-int kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags);
-static void copy_thread(struct proc_struct *proc, uintptr_t esp, struct trapframe *tf);
-允许必要的文件内前置声明，不改公共结构和接口。
-
-[SPECIFICATION]
-## kernel_thread
-Pre-Condition：当前线程有效，fn 是有效内核函数，arg 可为 NULL。
-Post-Condition：准备清零的临时 trapframe，保留函数和参数，入口指向 kernel_thread_entry；经 do_fork(clone_flags | CLONE_VM, 0, &tf) 返回 PID 或原错误码，不留下指向局部 tf 的长期引用。
-Requirements：status 保留其他位，置 SPP/SPIE、清 SIE，让新线程从 S 态入口运行；本函数只创建，不直接调用 fn。
-
-## copy_thread
-Pre-Condition：proc 已有 KSTACKSIZE 字节的独立内核栈；tf 有效；esp 为 0 或调用者提供的合法栈指针。
-Post-Condition：在新内核栈顶部保存 tf 的独立副本，a0 置 0，context 从清零状态设置 ra=forkret、sp=新 tf 地址，原 tf 不变。
-Case 1：esp=0 时，恢复用的 gpr.sp 指向新 tf，不能继续用父线程的栈。
-Case 2：esp 非零时，gpr.sp 使用该值。
-Requirements：按真实结构大小计算位置，保持 16 字节栈对齐，不增加另一套返回汇编。
-````
-
-### 二、资源申请、登记与失败清理
-
-````text
-[PROMPT]
-任务：我负责 Lab4 线程创建的另一部分。请在 code/kern/process/proc.c 中补全 copy_mm() 和 do_fork()，把 PCB、内核栈、首次现场和进程登记串起来。
-操作要求：请用 apply_patch 直接修改文件，只补这两个函数及必要的 static 声明，署名 2412819，保留 LAB4 标记。已有的 kernel_thread()、copy_thread() 和队友代码不要改，不新增文件，不运行构建或提交 Git。
-输出要求：以真实代码和下面的规格为准，说明资源申请、失败回收和登记顺序，不把未跑的测试写成通过。
-
-[RELY]
-请读 proc.c、proc.h、vmm.h、sync.h、error.h。proc_struct 的 parent、mm、pgdir、tf、context、list_link、hash_link 用于父子关系、地址空间、现场和登记；pgdir 是物理地址。
-已有 alloc_proc()、setup_kstack()、put_kstack()、copy_thread()、get_pid()、hash_proc()、kfree()、wakeup_proc()、list_add()，以及 current、proc_list、nr_process、MAX_PROCESS、boot_pgdir_pa。local_intr_save/restore 保存和恢复原中断状态。
-alloc_proc() 成功时 PCB 已清零，state=PROC_UNINIT、pid=-1、pgdir=boot_pgdir_pa；失败返回 NULL。只创建内核线程，current->mm 应为 NULL；pmm.h 中 CLONE_VM=0x00000100，本阶段不复制用户地址空间。
+先读 proc.c、proc.h、vmm.h、sync.h 和 error.h，不用读其他报告或会话记录。
+已有 alloc_proc、setup_kstack/put_kstack、setup_pgdir/put_pgdir、copy_thread、get_pid、set_links、hash_proc、wakeup_proc，以及 mm_create、dup_mmap、exit_mmap、mm_destroy、mm_count_inc、lock_mm/unlock_mm。proc->pgdir 存物理地址，mm->pgdir 存内核虚拟地址；CLONE_VM 表示共享整个 mm。copy_thread 已把子现场 a0 设成 0。set_links 已维护父子关系、进程链表和进程数，不能再重复登记。dup_mmap 和 COW 由另一部分实现。
 
 [GUARANTEE]
 static int copy_mm(uint32_t clone_flags, struct proc_struct *proc);
 int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf);
-辅助函数只保留文件内作用域，不改公共结构。
+公开接口不变，必要辅助函数设为 static。
 
 [SPECIFICATION]
 ## copy_mm
-Pre-Condition：current 和新 proc 有效，proc 尚未登记。
-Post-Condition：内核线程共享内核页表，proc->mm 保持 NULL，pgdir 为 boot_pgdir_pa，返回 0；不分配或复制用户地址空间。
-Case：current->mm 非 NULL 时返回 -E_INVAL，明确拒绝本实验未支持的情况，不把它当作成功。
+Pre-Condition：current 有效，新 proc 已有独立内核栈但未登记，页表和分配器可用。
+Post-Condition：成功返回 0，proc 的 mm、pgdir 和引用计数一致。
+Case 1：父进程 mm 为 NULL，子进程继续使用内核页表。
+Case 2：CLONE_VM 共享父 mm，只增加 mm 引用，不复制 VMA。
+Case 3：普通 fork 创建独立 mm 和根页表，调用 dup_mmap 继承用户映像；页级复制/COW 由该接口负责。
+Case 4：申请或复制失败，释放新 mm 的映射、各级页表和 VMA，返回真实错误；父 mm 不被释放，proc 不留下悬空指针。
+Requirements：复制时保护父 mm；失败后的父页允许保留合法的单引用 COW 状态。
 
 ## do_fork
-Pre-Condition：单核环境，current 有效，tf 有效，进程管理结构已初始化；stack 为 0 或合法栈指针。
-Post-Condition：成功返回唯一正 PID，parent=current；PCB、内核栈和首次现场准备完整后，才登记进程链表、PID 哈希和计数，并变为 PROC_RUNNABLE；不改变 current，不在这里调度。
-Case 1：进程数达到 MAX_PROCESS，返回 -E_NO_FREE_PROC，不申请资源。
-Case 2：PCB 或内核栈申请失败，返回 -E_NO_MEM，已申请的资源按逆序释放。
-Case 3：copy_mm 失败，返回它的错误码，回收内核栈和 PCB。
-Requirements：失败时链表、哈希和进程数不变，不释放父线程或内核共享页表；PID 分配、登记、计数及唤醒在保存中断状态的临界区完成，退出后恢复原状态。
+Pre-Condition：单核环境，current、tf 和进程管理结构有效，stack 是 0 或合法的恢复栈指针。
+Post-Condition：父进程得到唯一正 PID，子进程有独立 PCB、内核栈和现场，子现场返回 0，并已可调度。
+Case：进程达到上限或准备失败，返回相应错误，按逆序释放本次资源；PID 哈希、父子链和进程数不留下半成品。
+Requirements：所有可能失败的准备都在登记之前完成；登记和唤醒保护中断状态，不在这里调度，不重复修改 set_links 已维护的计数。
 ````
+
+### 二、地址空间复制与 COW
+
+````text
+[PROMPT]
+任务：请完成我在 Lab5 的地址空间复制和 COW Challenge，让普通 fork 先共享物理页、写入时再分开。
+操作要求：用 apply_patch 改 code/kern/mm/pmm.c、vmm.c、mmu.h、vmm.h；trap.c 只增加 COW 写缺页的接入，不改队友的系统调用和退出逻辑。保留 lab5 标记，新增处署名 2412819，不改 proc.c、课程测试或其他文档，不新建文件、不提交 Git。先不要构建。
+输出要求：以真实接口为准，说明修改文件、共享/复制的选择、权限与失败行为，不把未运行的测试说成通过。
+
+[RELY]
+先读上述文件、pmm.h、memlayout.h 和 sync.h，不用读其他报告或会话记录。
+现有 copy_range(to,from,start,end,share)、dup_mmap(to,from) 声明但未实现。VMA 有起止和 VM_READ/WRITE/EXEC/STACK；mm 有 pgdir、mmap_list 和引用计数。可用 get_pte、pte2page、page_ref、page_insert/remove、alloc_page/free_page、page2kva、tlb_invalidate、vma_create、insert_vma_struct 和 local_intr_save/restore。
+页大小 PGSIZE=4096，PTE_SOFT=0x300，软件位 0x100 可定义 PTE_COW。用户写缺页原因是 CAUSE_STORE_PAGE_FAULT，地址在 tf->tval。现在 copy_to_user 直接 memcpy，do_wait 通过它写回退出码。页表回收已有引用计数，不需要另一套释放机制。
+
+[GUARANTEE]
+int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share);
+int dup_mmap(struct mm_struct *to, struct mm_struct *from);
+int do_pgfault(struct mm_struct *mm, uint32_t cause, uintptr_t addr);
+bool copy_to_user(struct mm_struct *mm, void *dst, const void *src, size_t len);
+允许同模块 static 辅助函数和必要头文件声明。PTE_COW 只用于叶子项；不要新增系统调用或改变公共结构。
+
+[SPECIFICATION]
+## copy_range / dup_mmap
+Pre-Condition：源、目标是独立有效页表，目标用户区间为空；调用方保护源 mm，区间合法且按页对齐。
+Post-Condition：VMA 顺序、范围和权限保留，未映射的洞不凭空分配。
+Case 1：share=0 时真正复制已存在页，内容相同但物理页独立，恢复原 COW 页的私有可写语义。
+Case 2：share=1 时共享物理页并增加引用；原可写页在父子两侧清 W、置 COW；已有 COW 继续共享，真正只读页只共享且不冒充可写页。普通 dup_mmap 使用这一 COW 路径。
+Case 3：中途失败返回错误，已建子映射可由调用者统一回收，不泄漏未插入的物理页；父映射仍合法。
+Requirements：父页降权及时刷新 TLB，子进程就绪前不能留下旧可写翻译。
+
+## do_pgfault
+Pre-Condition：单核环境，mm 有效，cause 和 addr 来自实际缺页或受控测试。
+Post-Condition：只处理合法可写 VMA 中、有效用户叶子项上的 COW 写故障，成功后重试原指令，不能前移 epc。
+Case 1：引用大于 1，复制整页，只替换当前映射，旧页和其他进程内容不变。
+Case 2：只剩一个引用，直接恢复 W 并清 COW，无需复制。
+Case 3：只读 VMA、缺少 COW 标志、非法地址或其他缺页返回错误；内存不足不改变旧映射、内容和引用。
+Requirements：引用判断、PTE 更新和 TLB 失效保持一致，处理窗口不能被调度打断；失败仍走原异常退出路径，不把所有缺页都当成 COW。
+
+## copy_to_user
+Pre-Condition：mm 为调用者当前地址空间，src 是有效内核缓冲区。
+Post-Condition：只有合法可写用户区间才写入；逐页处理 COW 后，经对应物理页的内核映射复制，不能绕过 COW 改到别人的页。
+Case：跨页、长度溢出、未映射页和只读页正确检查；失败返回 0，不承诺跨多页写入的事务回滚。mm=NULL 保留原内核地址检查语义。
+Requirements：权限来自 VMA 与 PTE 一起判断，不能仅凭 COW 标志给真正只读页提权。
+````
+
+### 三、COW 用户测试
+
+````text
+[PROMPT]
+任务：请给我的 Lab5 COW 写一份能实际跑的用户测试，只新增 code/user/cowtest.c。
+操作要求：用 apply_patch 写真实文件，署名 lab5 2412819。不要改分配器、内核、课程原有测试、Makefile 或报告，不创建目录，不运行构建、不提交 Git。
+输出要求：说明每组断言验证什么、哪些需要内核级测试，别靠只打印成功充当验证。
+
+[RELY]
+读 code/user/forktest.c、forktree.c、exit.c、badarg.c、user/libs/ulib.h、stdio.h 和 tools/user.ld，不用读其他报告或会话记录。
+已有 fork、waitpid、yield、exit、getpid、assert、cprintf；父 fork 返回子 PID，子返回 0。进程退出码可由 waitpid 获取，非法写入应以 -E_FAULT 退出。没有 mmap、madvise、文件系统或 Linux /proc 接口，不能在这个实验里直接复现原版 Dirty COW。
+内核另外实现 PTE_COW、写缺页和 copy_to_user；用户程序看不到 PTE、引用计数，不要伪造这些观测。
+
+[GUARANTEE]
+int main(void);
+辅助测试函数设为 static，不依赖新增系统调用。
+
+[SPECIFICATION]
+## main / 各测试
+Pre-Condition：用户 fork、wait、exit 已接入，单核调度可用。
+Post-Condition：所有子孙进程正常等待回收，父子返回值和数据隔离均通过断言后才输出 cowtest pass.。
+Case 1：覆盖独立数据页、栈以及跨页写入；父和子各自改内容，核对另一方仍保留原值，不能仅检查退出码。
+Case 2：多次 fork 和孙进程 fork 后各自写页，检查多级共享隔离；子进程退出后父再写仍正常。
+Case 3：把 waitpid 的退出码写回地址放在 fork 后尚未被父写过的独立数据页，验证内核写回不会绕过 COW。
+Case 4：子进程尝试写真正只读的段，父检查它以 -E_FAULT 结束；重复 fork/退出/等待后继续可用。
+Requirements：用 volatile、明确页对齐和 yield/等待组织顺序，避免编译器消掉写入或父在验证前已覆盖原值。普通用户态结果不能证明实际共享物理页或 OOM 回滚，这些留给内核自检。
+````
+
+### 四、COW 内核自检
+
+````text
+[PROMPT]
+任务：用户态测试看不到页表，请再给我的 Lab5 COW 加一组内核自检，验证实际共享、引用和失败清理。
+操作要求：只用 apply_patch 改 code/kern/mm/vmm.c，新增 static 测试函数，在现有 check_vmm() 中用 LAB5_COW_CHECK 宏控制调用，默认构建不运行。保留课程原有测试，署名 lab5 2412819，不新建文件、改实现或提交 Git，也先不要构建。
+输出要求：说明每组断言及测试边界，发现实现问题就报告，不为通过测试修改分配器。
+
+[RELY]
+读 vmm.c/vmm.h、pmm.c/pmm.h、mmu.h、memlayout.h、error.h 和 sync.h，不用读其他报告或会话记录。
+已有 dup_mmap、copy_range、do_pgfault、copy_to_user、mm_create/mm_map/exit_mmap/mm_destroy，以及 alloc_page/free_page、get_pte、page_insert、page_ref、page2kva 和 boot_pgdir_va。PTE_COW=0x100；普通复制使用 COW，copy_range 的 share=0 保留深复制。mm 的根页表可用一页独立分配并复制启动页表；测试结束先撤销用户映射和中间表，再释放根和 mm。只通过接口、PTE 和公开引用计数检查，不读取分配器私有链表。
+
+[GUARANTEE]
+static void check_cow(void);
+允许必要的 static 测试辅助函数；测试在 vmm_init 阶段运行，不依赖用户程序或 current 已初始化。
+
+[SPECIFICATION]
+## check_cow
+Pre-Condition：物理页与内核映射已初始化，单核，尚未运行普通用户进程。
+Post-Condition：所有测试 mm、VMA、页面和页表都被回收，最终空闲页数与基线一致；所有断言通过才输出 check_cow() succeeded!。
+Case 1：复制多个 VMA 和映射洞，直接核对父子物理页相同、引用增加、双方写位清除；只读页没有 COW 标志。
+Case 2：核对共享写故障后物理页分离、整页内容一致、父内容不变；单引用恢复写权限不多分配页；再次 fork 和 share=0 的深复制仍正确。
+Case 3：核对跨页 copy_to_user 的隔离，以及只读 VMA、假 COW 标记、非写故障和非法地址均不能获得写权限。
+Case 4：用测试自身持有的页耗尽分配器，验证 COW 故障和复制失败不损坏原映射、引用和内容；归还所有持有页并清理部分目标地址空间，资源恢复。
+Case 5：只在这组专用测试页上模拟“内核绕过权限直接写共享物理页”的错误，断言另一个 mm 的只读内容会被影响，再恢复；正常 copy_to_user 必须拒绝同样请求。这只是 Dirty COW 类权限绕过的受控模型，不冒充 Linux 原版竞态复现。
+Requirements：不切换生产页表、不改当前进程、不注入永久分配失败开关；测试记录不占大内核栈，耗尽测试期间不申请需要额外内存的日志或对象。
+````
+
+### 五、测试后修正 SLOB 整页回收
+
+````text
+[PROMPT]
+任务：我的 Lab5 测试里 forktest 能结束，但最后空闲页数对不上。请给 code/kern/mm/kmalloc.c 做最小修正，让 SLOB 归还完全空闲的整页。
+操作要求：用 apply_patch 修改真实文件，新增处标注 lab5 2412819。只改这个文件，不动队友代码、课程测试和内存回收断言，不新建文件、不提交 Git，也先不要构建。
+输出要求：按下面规格和源码完成，说明为何不会释放还在使用的块，以及哪些测试还需要我运行。
+
+[RELY]
+只读 kmalloc.c、kmalloc.h、pmm.h 和 sync.h，不读报告或其他会话记录。
+目前 forktest 结束时物理空闲页少 3 页，SLOB 空闲块合计却多 12288 字节。slob_free 会合并相邻空闲块，但 kfree 没有归还其中的完整页面。slob_alloc 已有 size==PAGE_SIZE 时查找失败直接返回的收缩路径，却被入口断言挡住。可用 PAGE_SIZE、__slob_free_pages 和现有中断保护；空闲链表可能有跨页合并的块。
+
+[GUARANTEE]
+static void *slob_alloc(size_t size, gfp_t gfp, int align);
+void kfree(void *block);
+允许新增一个本文件内的 static 回收辅助函数，不改变公开接口或统计函数含义。
+
+[SPECIFICATION]
+## slob_alloc
+Pre-Condition：分配器已初始化，普通调用仍满足原有小块大小约束。
+Post-Condition：保留小块分配行为；允许内部请求一个页对齐的整页，用于从空闲链表取回页面。
+Case：整页请求找不到完整空闲页时返回 NULL，不能为回收再申请新页。
+Requirements：摘取、切分空闲块保持原有中断保护，不能破坏链表。
+
+## kfree / 回收辅助函数
+Pre-Condition：block 为 NULL 或本分配器尚未释放的合法对象。
+Post-Condition：原对象释放完成后，将空闲链表里完全空闲且页对齐的整页归还物理页分配器，剩余碎片仍可分配。
+Case 1：NULL 无操作；小块与大块对象都保持原来的释放语义。
+Case 2：页内还有活对象时不能整页释放；跨页合并块只取出其中真正完整的空闲页。
+Requirements：先从空闲链表摘掉整页再归还，避免重复释放；不通过删断言或调整测试基线掩盖问题。
+````
+
+## 其他成员
+
+其余成员的 Lab5 提示词由本人维护，见 [梁靖泽的提示词](lab5-2412852-prompt.md) 和 [崔迪的模块记录](lab5-module2.md)。
 

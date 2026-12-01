@@ -96,7 +96,9 @@ static void slob_free(void *b, int size);
 
 static void *slob_alloc(size_t size, gfp_t gfp, int align)
 {
-	assert((size + SLOB_UNIT) < PAGE_SIZE);
+	/* lab5 2412819: allow aligned whole-page requests for arena reclamation. */
+	assert((size + SLOB_UNIT) < PAGE_SIZE ||
+	       (size == PAGE_SIZE && align == PAGE_SIZE));
 
 	slob_t *prev, *cur, *aligned = 0;
 	int delta = 0, units = SLOB_UNITS(size);
@@ -193,6 +195,15 @@ static void slob_free(void *block, int size)
 	spin_unlock_irqrestore(&slob_lock, flags);
 }
 
+/* lab5 2412819: unlink fully free aligned pages before returning them to PMM. */
+static void slob_reclaim(void)
+{
+	void *page;
+
+	while ((page = slob_alloc(PAGE_SIZE, 0, PAGE_SIZE)) != NULL)
+		__slob_free_pages((unsigned long)page, 0);
+}
+
 void slob_init(void)
 {
 	cprintf("use SLOB allocator\n");
@@ -283,6 +294,7 @@ void kfree(void *block)
 				spin_unlock_irqrestore(&block_lock, flags);
 				__slob_free_pages((unsigned long)block, bb->order);
 				slob_free(bb, sizeof(bigblock_t));
+				slob_reclaim(); /* lab5 2412819 */
 				return;
 			}
 		}
@@ -290,6 +302,7 @@ void kfree(void *block)
 	}
 
 	slob_free((slob_t *)block - 1, 0);
+	slob_reclaim(); /* lab5 2412819 */
 	return;
 }
 

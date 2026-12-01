@@ -384,8 +384,85 @@ void exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
 }
 
 
-//lab5 function3 YOUR CODE
+//lab5 function3 / COW Challenge 2412819
+int copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end, bool share)
+{
+    assert(to != NULL && from != NULL && to != from);
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
 
+    while (start < end)
+    {
+        bool intr_flag;
+        local_intr_save(intr_flag);
+        pte_t *ptep = get_pte(from, start, 0);
+        if (ptep == NULL)
+        {
+            local_intr_restore(intr_flag);
+            // Preserve holes without allocating destination page tables.
+            start = ROUNDDOWN(start + PTSIZE, PTSIZE);
+            continue;
+        }
+        if (!(*ptep & PTE_V))
+        {
+            local_intr_restore(intr_flag);
+            start += PGSIZE;
+            continue;
+        }
+
+        // Only leaf entries can carry COW; preserve all ten low PTE bits.
+        if (!(*ptep & (PTE_R | PTE_X)))
+        {
+            local_intr_restore(intr_flag);
+            return -E_INVAL;
+        }
+        struct Page *page = pte2page(*ptep);
+        uint32_t perm = *ptep & 0x3FF;
+        int ret;
+        if (share)
+        {
+            if (perm & (PTE_W | PTE_COW))
+            {
+                perm = (perm & ~PTE_W) | PTE_COW;
+            }
+            // Insert first: allocation failure leaves the parent unchanged.
+            ret = page_insert(to, page, start, perm);
+            if (ret == 0 && (*ptep & PTE_W))
+            {
+                *ptep = (*ptep & ~PTE_W) | PTE_COW;
+                tlb_invalidate(from, start);
+            }
+        }
+        else
+        {
+            struct Page *copy = alloc_page();
+            if (copy == NULL)
+            {
+                local_intr_restore(intr_flag);
+                return -E_NO_MEM;
+            }
+            memcpy(page2kva(copy), page2kva(page), PGSIZE);
+            if (perm & PTE_COW)
+            {
+                perm = (perm | PTE_W) & ~PTE_COW;
+            }
+            ret = page_insert(to, copy, start, perm);
+            if (ret != 0)
+            {
+                // An uninserted copy has no mapping reference to reclaim it.
+                free_page(copy);
+            }
+        }
+        local_intr_restore(intr_flag);
+        if (ret != 0)
+        {
+            // Existing child mappings belong to the caller's cleanup path.
+            return ret;
+        }
+        start += PGSIZE;
+    }
+    return 0;
+}
 
 //lab4 请补充你在lab4中的代码
 //LAB4 function1 2412439

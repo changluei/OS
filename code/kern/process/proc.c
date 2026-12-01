@@ -319,18 +319,48 @@ put_pgdir(struct mm_struct *mm)
     free_page(kva2page(mm->pgdir));
 }
 
-//lab5 function3 YOUR CODE update copy_mm
+//lab5 function3 2412819 update copy_mm
 //LAB4 function2 2412819
 static int
 copy_mm(uint32_t clone_flags, struct proc_struct *proc)
 {
-    (void)clone_flags;
-    if (current->mm != NULL)
-    {
-        return -E_INVAL;
-    }
     proc->mm = NULL;
     proc->pgdir = boot_pgdir_pa;
+    struct mm_struct *old_mm = current->mm;
+    if (old_mm == NULL)
+    {
+        return 0;
+    }
+
+    struct mm_struct *mm = old_mm;
+    if (!(clone_flags & CLONE_VM))
+    {
+        if ((mm = mm_create()) == NULL)
+        {
+            return -E_NO_MEM;
+        }
+        int ret = setup_pgdir(mm);
+        if (ret != 0)
+        {
+            mm_destroy(mm);
+            return ret;
+        }
+
+        lock_mm(old_mm);
+        ret = dup_mmap(mm, old_mm);
+        unlock_mm(old_mm);
+        if (ret != 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+            return ret;
+        }
+    }
+
+    mm_count_inc(mm);
+    proc->mm = mm;
+    proc->pgdir = PADDR(mm->pgdir);
     return 0;
 }
 
@@ -619,7 +649,7 @@ do_wait(int pid, int *code_store)
 }
 
 
-//lab5 function3 YOUR CODE
+//lab5 function3 2412819
 
 //LAB4 function2 2412819
 int
@@ -650,6 +680,13 @@ do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
 
     bool intr_flag;
     local_intr_save(intr_flag);
+    // Preparing the address space may yield while waiting for the parent mm.
+    if (nr_process >= MAX_PROCESS)
+    {
+        local_intr_restore(intr_flag);
+        ret = -E_NO_FREE_PROC;
+        goto bad_fork_cleanup_mm;
+    }
     proc->pid = get_pid();
     set_links(proc);
     hash_proc(proc);
@@ -657,6 +694,19 @@ do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf)
     local_intr_restore(intr_flag);
     return proc->pid;
 
+bad_fork_cleanup_mm:
+    if (proc->mm != NULL)
+    {
+        struct mm_struct *mm = proc->mm;
+        proc->mm = NULL;
+        proc->pgdir = boot_pgdir_pa;
+        if (mm_count_dec(mm) == 0)
+        {
+            exit_mmap(mm);
+            put_pgdir(mm);
+            mm_destroy(mm);
+        }
+    }
 bad_fork_cleanup_kstack:
     put_kstack(proc);
 bad_fork_cleanup_proc:

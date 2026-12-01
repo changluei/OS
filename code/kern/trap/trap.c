@@ -171,6 +171,11 @@ void exception_handler(struct trapframe *tf) {
             tf->epc += 4;
             syscall();
         }
+        //lab5 COW Challenge 2412819: retry the same store after resolution.
+        else if (tf->cause == CAUSE_STORE_PAGE_FAULT && current != NULL &&
+                 do_pgfault(current->mm, tf->cause, tf->tval) == 0) {
+            return;
+        }
         else {
             print_trapframe(tf);
             do_exit(-E_FAULT);
