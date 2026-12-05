@@ -4,7 +4,7 @@
 
 ## 模块一 用户态系统调用
 
-梁靖泽（2412852）。
+**负责人：** 2412852—梁靖泽
 
 ```text
 [PROMPT]
@@ -52,29 +52,121 @@ Post-Condition：仅依赖实参提供的值，未用参数明确初始化；汇
 
 ## 模块二 创建并加载第一个用户进程
 
-崔迪（2412439）。以下四段式内容整理自任务约束与阶段实现记录，用于说明当时的需求和验收条件。
+### 一、首个用户进程的创建、装载与回收
 
-```text
+**负责人：** 2412439—崔迪
+
+````text
 [PROMPT]
-补全 崔迪 负责的 Lab 5 模块二以及 Challenge 2。从 proc.c 的 lab5 function2 标记入手，尽量复用现有框架。在临时副本中联调并记录实测结果。
+任务：我负责 Lab5 模块二。请按下面规格重新实现 code/kern/process/proc.c 中首个用户进程的创建、ELF 装载和等待回收，打通从内核线程到用户程序的启动链。
+操作要求：用 apply_patch 修改真实文件，保留 lab5 标记并署名 2412439。当前代码已有实现，其他模块也已接通；只改本模块的九个函数和必要的 static 辅助函数，不改队友的 fork、COW、系统调用、退出、调度及 Trap 汇编，也不改 Makefile、课程测试、报告或提交 Git。复用已有页表回收代码，不删断言。沿用现有构建目录；需要额外文件或目录先问我。
+输出要求：以真实源码为准完成，说明改动、失败清理和实际验证结果。运行 hello、testbss、exit 和 cowtest 检查启动与回收，记录所用工具版本；切换用例时确认实际启动了目标程序。未执行的测试明确说明，不靠改输出或断言获得通过。
 
 [RELY]
-沿用 proc_init、kernel_thread 及现有 PCB 和内核栈结构。用 mm_create、mm_map、pgdir_alloc_page 创建用户地址空间，复用 forkrets 恢复 Trapframe。do_wait 依赖调度器、WT_CHILD、进程链表与退出方发布的僵尸状态。
+先读 proc.c/proc.h、vmm.h、pmm.h、memlayout.h、elf.h、trap.h、sync.h、error.h 和 kern/process/entry.S，不用读其他报告。
+proc_struct 的 mm、pgdir、tf、kstack、state、parent/cptr/optr/yptr、exit_code、wait_state 描述进程资源和关系；proc->pgdir 是物理地址，mm->pgdir 是内核虚拟地址。mm_count 决定最后一个地址空间所有者何时释放资源。
+可复用 do_fork、copy_thread、set_links/remove_links、hash_proc/unhash_proc、find_proc、set_proc_name、wakeup_proc、schedule，以及 mm_create/mm_map、pgdir_alloc_page、exit_mmap/mm_destroy、copy_to_user、local_intr_save/restore。set_links 已维护进程数，不要重复增加。
+setup_pgdir/put_pgdir、mapped_mem_check 和 load_elf_segment 是当前文件已有辅助函数，可核对后复用。user_mem_check 只检查虚拟区域，不能代替实际页面及访问权限检查；copy_to_user 已处理 COW，wait 写回必须使用它。
+kernel_thread_entry 从 s0 取入口、s1 取参数；forkrets(tf) 进入公共恢复路径并执行 sret。可用 SSTATUS_SPP/SPIE/SIE、PTE_U/R/W/X、USTACKTOP/USTACKSIZE、PGSIZE 和 boot_pgdir_pa/va。项目用 0、1 表示 bool。
+现有 KERNEL_EXECVE/KERNEL_EXECVE2 和 TEST/TESTSTART/TESTSIZE 选择内核中嵌入的用户 ELF；保留这些宏的接口和课程要求的输出。
 
 [GUARANTEE]
-保留 proc_init、do_execve 和 do_wait 的函数接口，保留按 TEST 选择嵌入程序的构建方式。以 2412439 补上所属 lab5 标记。复用现有的页表接口并保持其他模块的任务边界。
+static struct proc_struct *alloc_proc(void);
+void proc_init(void);
+int kernel_thread(int (*fn)(void *), void *arg, uint32_t clone_flags);
+static int init_main(void *arg);
+static int user_main(void *arg);
+static int kernel_execve(const char *name, unsigned char *binary, size_t size);
+int do_execve(const char *name, size_t len, unsigned char *binary, size_t size);
+static int load_icode(unsigned char *binary, size_t size);
+int do_wait(int pid, int *code_store);
+以上签名不变。允许本模块必要的 static 辅助函数，不新增公开接口。
 
 [SPECIFICATION]
-proc_init 启动 init，init 创建 user_main 并等待回收。load_icode 检查 ELF 的头部、段和入口范围，将 PT_LOAD 按权限映射，复制文件数据并清零 BSS，建立用户栈。do_execve 检查源指针，新映像准备成功后才切换并释放旧地址空间，失败时清理已分配的页面。kernel_execve 经 forkrets 和 sret 从 ELF 入口进入 U 态。
-do_wait(0, ...) 等待任意直接子进程，正 PID 只等待指定的子进程。先验证写回指针，再写退出码并回收登记、PCB 和内核栈。非法指针返回错误，调用者可重试。
-用 hello、testbss 和定向测试验证进入 U 态、等待回收、ELF 部分装载失败后的资源清理，以及从旧地址空间执行新映像。Challenge 2 结合 Makefile、链接脚本和装载链路，说明构建期嵌入、启动期载入与常用系统按文件装载的区别。
-```
+## alloc_proc
+Pre-Condition：内核堆可用，尚未给新进程分配 PID、内核栈或用户空间。
+Post-Condition：成功返回初始化完整的 PCB：PROC_UNINIT、pid=-1，mm/tf/parent 为空，context 和计数等初值正确，使用启动页表，链表头有效；不登记进程或改变进程数。
+Case：申请失败返回 NULL，不留下已登记的进程或其他资源。
+
+## proc_init
+Pre-Condition：内存、页表和内核堆已初始化，处于启动阶段，尚未运行普通用户进程。
+Post-Condition：建立进程链表和 PID 哈希，idle 为 PID 0 且成为 current，使用启动栈；init 为 PID 1、父进程为 idle，已正确登记且可运行。
+Case：分配失败应明确报告启动错误，不发布无效的 idle/init。
+Requirements：保持已有调度接口，不重复登记 init 或重复修改 set_links 已维护的计数。
+
+## kernel_thread
+Pre-Condition：current 有效，fn 是可调用的内核入口，arg 和 clone_flags 符合现有接口。
+Post-Condition：通过已有创建路径生成独立内核栈和现场，入口及参数符合 kernel_thread_entry 约定，首次恢复运行于 S 态；成功返回子 PID，失败返回错误。
+Requirements：临时现场先清零，SPP/SPIE/SIE 设置正确，沿用 CLONE_VM 语义，不另写一套 fork 或进程登记逻辑。
+
+## init_main
+Pre-Condition：当前为 init 内核线程，用户程序尚未启动，创建和等待接口可用。
+Post-Condition：创建 user_main，等待并回收用户进程及过继后代；全部结束后 init 保持存活，子链为空、进程数恢复为 idle/init 两个，空闲页恢复到启动用户程序前的基线。
+Case：创建失败明确报错；正常结束保留 all user-mode processes have quit.、init check memory pass. 输出和原有回收断言。
+Requirements：不能为了通过测试调整基线、删除断言或让 init 调用退出。
+
+## user_main
+Pre-Condition：当前内核线程具有有效内核栈和 Trapframe，嵌入 ELF 的链接符号可用。
+Post-Condition：有 TEST 时选指定程序，否则保持默认 exit，使用对应 ELF 的真实起点和大小调用 kernel_execve；成功进入用户程序，失败传回错误。
+Requirements：保留按构建目标选择程序的方式，不硬编码某次测试或绕过 ELF 装载。
+
+## kernel_execve
+Pre-Condition：从内核线程启动用户程序，current->tf 位于有效内核栈，name 为合法内核字符串，binary/size 指向可读 ELF 缓冲区。
+Post-Condition：装载成功后经公共 Trap 恢复路径进入 U 态，不再执行旧内核线程的后续指令；装载失败返回错误，不进入无效现场。
+Requirements：不能只调用 do_execve 后直接返回；跳入恢复路径前防止中断破坏准备好的现场。
+
+## do_execve
+Pre-Condition：current 及其 Trapframe 有效；来自用户的名称、长度和 ELF 指针不能直接信任。
+Post-Condition：成功返回 0，进程名称和映像更新，后续异常返回使用新入口；失败返回错误，原地址空间、现场及名称仍可用。
+Case 1：对名称做有界复制，拒绝零长度 ELF、区间溢出、未映射或不可读的源地址，不能仅检查 VMA 就直接解引用。
+Case 2：ELF 来源于旧用户空间时，先完成新映像准备，再切换和释放旧空间；不能先释放源页面。
+Requirements：不改系统调用 ABI，不覆盖队友的分发和 Trap 返回逻辑。
+
+## load_icode
+Pre-Condition：binary 指向已验证可读的 size 字节缓冲区，current->tf 有效，允许保留旧 mm 直到新映像准备成功。
+Post-Condition：成功返回 0，新 mm、页表、引用计数及进程 pgdir 一致；入口为 ELF 入口，用户 sp 为 USTACKTOP，SPP 清零、SPIE 置位、SIE 清零。失败返回 -E_INVAL_ELF、-E_NO_MEM 或实际错误，并释放本次 VMA、映射和各级页表，不破坏旧映像。
+Case 1：验证 ELF64、小端、RISC-V、可执行类型、头及程序头表尺寸；拒绝文件越界、整数溢出、p_filesz 大于 p_memsz、页取整后重叠的段、栈区冲突和不可执行的入口。
+Case 2：按 PT_LOAD 分配用户页，保留段权限，复制文件字节，将 BSS 和初始页面剩余部分清零；可写叶子项同时满足 RISC-V 的读权限要求。
+Case 3：预留 USTACKSIZE，映射并清零栈顶四页，保留栈底保护；不把未映射部分当成已分配页面。
+Requirements：准备成功后才切换活动页表并刷新 TLB、同步指令取值；旧 mm 引用归零才释放，不能破坏 CLONE_VM 或 COW 的共享引用。
+
+## do_wait
+Pre-Condition：current 是有效进程，调用路径允许睡眠；pid 和可选的 code_store 都可能不合法。
+Post-Condition：成功回收一个符合条件的僵尸子进程并返回 0；code_store 非空时先正确写回退出码，再移除 PID、父子链接并释放 PCB、内核栈。失败返回错误，不能留下半回收状态。
+Case 1：pid=0 可等待任意直接子进程；正 PID 只等待指定直接子进程。非法 PID、非本人子进程或没有符合条件的孩子返回 -E_BAD_PROC。
+Case 2：孩子仍在运行时设置 PROC_SLEEPING/WT_CHILD 并等待，唤醒后重新检查；收到 PF_EXITING 时沿原有终止路径处理。
+Case 3：NULL 表示不取退出码；用户进程的其他地址须同时满足可写 VMA 与有效用户映射，经 copy_to_user 写回，不能绕过 COW。内核线程 mm=NULL 时保留合法内核地址检查。地址非法返回 -E_INVAL；写回失败不回收该子进程，允许重试。
+Requirements：检查孩子、发布等待状态与睡眠之间不能丢失唤醒，保持原中断状态。do_exit 已处理用户 mm，wait 不重复释放；成功回收后再次等待同一 PID 应失败。
+````
+
+### 二、Challenge 2：用户程序何时预加载
+
+**负责人：** 2412439—崔迪
+
+````text
+[PROMPT]
+任务：结合 Lab5 的真实构建和装载流程，回答用户程序何时预加载、与常用操作系统有什么区别，以及为什么这样设计。
+操作要求：只更新 report/report.md 中崔迪负责的 Challenge 2 小节，保留报告模板和其他成员内容，不改代码、不新建文件或目录。
+输出要求：用自己的话写清流程并指出源码依据；没有运行的命令和没有观察的数值不要写成实测。
+
+[RELY]
+阅读 code/Makefile、code/tools/user.ld、code/kern/process/proc.c 中的用户程序选择宏、user_main、kernel_execve 和 load_icode。Makefile 把独立用户 ELF 作为二进制数据链接进内核，运行时仍需按 PT_LOAD 建立用户映射；p_filesz 与 p_memsz 不是一回事。
+
+[GUARANTEE]
+交付该小节的 Markdown 分析，回答三个问题；这是理论分析任务，不新增或修改函数接口。
+
+[SPECIFICATION]
+## 预加载时机与加载方式分析
+Pre-Condition：已核对当前构建规则和装载源码，区分 ELF 文件字节、用户物理页及用户页表。
+Post-Condition：分清构建时编译链接、引导时镜像载入物理内存、运行时建立用户映像三个阶段，说明用户 ELF 已在内存不等于用户进程已装载。解释 BSS 为什么需要装载时分配并清零；对比常用操作系统从文件系统取得 ELF、建立映射和按需调页的方式，说明本实验内嵌程序是为简化文件来源、集中验证进程装载和特权级切换。
+Requirements：引用真实文件或函数作为依据，不能声称内嵌 ELF 在构建时已有用户页表，也不能把本实验描述成已实现文件系统装载、动态链接或按需换页。
+````
 
 ## 模块三与 Challenge 1
 
-李子谦（2412819）。
-
 ### 一、复制用户进程
+
+**负责人：** 2412819—李子谦
 
 ````text
 [PROMPT]
@@ -109,6 +201,8 @@ Requirements：所有可能失败的准备都在登记之前完成；登记和�
 ````
 
 ### 二、地址空间复制与 COW
+
+**负责人：** 2412819—李子谦
 
 ````text
 [PROMPT]
@@ -154,6 +248,8 @@ Requirements：权限来自 VMA 与 PTE 一起判断，不能仅凭 COW 标志�
 
 ### 三、COW 用户测试
 
+**负责人：** 2412819—李子谦
+
 ````text
 [PROMPT]
 任务：请给我的 Lab5 COW 写一份能实际跑的用户测试，只新增 code/user/cowtest.c。
@@ -162,7 +258,7 @@ Requirements：权限来自 VMA 与 PTE 一起判断，不能仅凭 COW 标志�
 
 [RELY]
 读 code/user/forktest.c、forktree.c、exit.c、badarg.c、user/libs/ulib.h、stdio.h 和 tools/user.ld，不用读其他报告或会话记录。
-已有 fork、waitpid、yield、exit、getpid、assert、cprintf；父 fork 返回子 PID，子返回 0。进程退出码可由 waitpid 获取，非法写入应以 -E_FAULT 退出。本实验检验 uCore 自身的 COW 权限和隔离。
+已有 fork、waitpid、yield、exit、getpid、assert、cprintf；父 fork 返回子 PID，子返回 0。进程退出码可由 waitpid 获取，非法写入应以 -E_FAULT 退出。没有 mmap、madvise、文件系统或 Linux /proc 接口，不能在这个实验里直接复现原版 Dirty COW。
 内核另外实现 PTE_COW、写缺页和 copy_to_user；用户程序看不到 PTE、引用计数，不要伪造这些观测。
 
 [GUARANTEE]
@@ -181,6 +277,8 @@ Requirements：用 volatile、明确页对齐和 yield/等待组织顺序，避�
 ````
 
 ### 四、COW 内核自检
+
+**负责人：** 2412819—李子谦
 
 ````text
 [PROMPT]
@@ -204,11 +302,13 @@ Case 1：复制多个 VMA 和映射洞，直接核对父子物理页相同、引
 Case 2：核对共享写故障后物理页分离、整页内容一致、父内容不变；单引用恢复写权限不多分配页；再次 fork 和 share=0 的深复制仍正确。
 Case 3：核对跨页 copy_to_user 的隔离，以及只读 VMA、假 COW 标记、非写故障和非法地址均不能获得写权限。
 Case 4：用测试自身持有的页耗尽分配器，验证 COW 故障和复制失败不损坏原映射、引用和内容；归还所有持有页并清理部分目标地址空间，资源恢复。
-Case 5：对真正只读的共享页请求内核写回，断言 copy_to_user 拒绝该请求，两个地址空间观察到的内容、权限和页引用保持一致。
+Case 5：只在这组专用测试页上模拟“内核绕过权限直接写共享物理页”的错误，断言另一个 mm 的只读内容会被影响，再恢复；正常 copy_to_user 必须拒绝同样请求。这只是 Dirty COW 类权限绕过的受控模型，不冒充 Linux 原版竞态复现。
 Requirements：不切换生产页表、不改当前进程、不注入永久分配失败开关；测试记录不占大内核栈，耗尽测试期间不申请需要额外内存的日志或对象。
 ````
 
 ### 五、测试后修正 SLOB 整页回收
+
+**负责人：** 2412819—李子谦
 
 ````text
 [PROMPT]
@@ -242,7 +342,7 @@ Requirements：先从空闲链表摘掉整页再归还，避免重复释放；�
 
 ## 模块四 进程退出、让出与终止
 
-梁靖泽（2412852）。
+**负责人：** 2412852—梁靖泽
 
 ```text
 [PROMPT]
@@ -282,6 +382,8 @@ Post-Condition：来自 U 态的时钟中断登记重调度请求，沿既有 Tr
 
 ## 双重 GDB 分支任务
 
-梁靖泽（2412852）。以下是根据调试记录整理的任务描述。
+**负责人：** 2412852—梁靖泽
+
+以下是根据调试记录整理的任务描述。
 
 用宿主 GDB 跟踪 QEMU 的异常与特权级切换，用来宾 GDB 跟踪 uCore 和用户态调用桩。选择会返回的 `getpid`，用反汇编定位优化后的 `ecall`，记录 Trap 前后的寄存器、两栈交换和 `sret` 返回地址。根据 QEMU 现场和 TCG 日志说明指令翻译与续执行，并记录宿主与来宾 GDB 架构选择、条件断点和退出阶段的排查过程。
